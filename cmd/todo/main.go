@@ -3,8 +3,11 @@ package main
 import (
 	"bufio"
 	"fmt"
+	"math/rand"
 	"os"
 	"strconv"
+	"time"
+	"todo/internal/events"
 	"todo/internal/storage"
 	"todo/internal/task"
 )
@@ -13,94 +16,131 @@ var tasks []*task.Task
 
 func main() {
 	scanner := bufio.NewScanner(os.Stdin)
-	t1, _ := task.NewTask("Купить хлеб", "Описание")
-	t2, _ := task.NewTask("Сделать ДЗ", "Описание ДЗ")
-	tasks = append(tasks, t1, t2)
 	store := storage.NewMemoryStorage()
 
-menu:
-	for {
-		fmt.Println("=== Менеджер задач ===")
-		fmt.Println("1 - Показать все задачи")
-		fmt.Println("2 - Фильтр по статусу")
-		fmt.Println("3 - Выйти")
-		fmt.Println("4 - Добавить задачу")
-		fmt.Println("5 - Изменить статус задачи")
-		fmt.Println("6 - Удалить задачу")
-		fmt.Println("7 - Показать задачу по ID")
+	eventCh := make(chan events.Event, 10)
+	jobs := make(chan *task.Task, 10)
+	results := make(chan *task.Task, 10)
+	inputCh := make(chan string)
 
-		fmt.Print("Выберите пункт: ")
-		if !scanner.Scan() {
-			break menu
+	go func() {
+		for scanner.Scan() {
+			inputCh <- scanner.Text()
 		}
-		command := scanner.Text()
+	}()
 
-		switch command {
-		case "1":
-			PrintAll(store)
+	for i := 1; i <= 3; i++ {
+		go func(workerID int) {
+			for t := range jobs {
 
-		case "2":
-			fmt.Print("Введите статус: ")
-			if !scanner.Scan() {
-				break menu
+				sleepTime := time.Duration(rand.Intn(3)+1) * time.Second
+				time.Sleep(sleepTime)
+
+				t.SetStatus(task.StatusDone)
+				store.Update(t)
+
+				results <- t
 			}
-			status := scanner.Text()
-			PrintByStatus(store, status)
+		}(i)
+	}
 
-		case "3":
-			fmt.Println("Выход")
-			break menu
+	fmt.Println("=== Менеджер задач ===")
+	printMenu()
 
-		case "4":
-			AddTask(scanner, store)
+	for {
+		select {
+		case ev := <-eventCh:
+			fmt.Printf("[СОБЫТИЕ] %s: ID задачи %d\n", ev.Type, ev.TaskID)
 
-		case "5":
-			ChangeStatus(scanner, store)
+		case res := <-results:
+			fmt.Printf("[ВОРКЕР] Задача %d успешно обработана (статус: %s)\n", res.ID(), res.Status())
 
-		case "6":
-			fmt.Print("Введите ID задачи для удаления: ")
-			if !scanner.Scan() {
-				break menu
+		case cmd := <-inputCh:
+			switch cmd {
+			case "1":
+				PrintAll(store)
+			case "2":
+				fmt.Print("Введите статус (new, in_progress, done): ")
+				statusInput := <-inputCh
+				PrintByStatus(store, statusInput)
+			case "3":
+				fmt.Print("Введите название: ")
+				title := <-inputCh
+				fmt.Print("Введите описание: ")
+				desc := <-inputCh
+				newTask, err := task.NewTask(title, desc)
+				if err == nil {
+					store.Add(newTask)
+
+					eventCh <- events.Event{Type: "created", TaskID: newTask.ID()}
+					fmt.Println("Задача добавлена!")
+				} else {
+					fmt.Println("Ошибка:", err)
+				}
+			case "4":
+				fmt.Print("Введите ID задачи для изменения статуса: ")
+				idStr := <-inputCh
+				fmt.Print("Введите новый статус: ")
+				st := <-inputCh
+				id, _ := strconv.Atoi(idStr)
+				t, err := store.GetByID(id)
+				if err == nil {
+					t.SetStatus(task.Status(st))
+					store.Update(t)
+
+					eventCh <- events.Event{Type: "updated", TaskID: t.ID()}
+					fmt.Println("Статус обновлен!")
+				} else {
+					fmt.Println("Ошибка:", err)
+				}
+			case "5":
+				fmt.Print("Введите ID для удаления: ")
+				idStr := <-inputCh
+				id, _ := strconv.Atoi(idStr)
+				err := store.Delete(id)
+				if err == nil {
+
+					eventCh <- events.Event{Type: "deleted", TaskID: id}
+					fmt.Println("Задача удалена!")
+				} else {
+					fmt.Println("Ошибка:", err)
+				}
+			case "6":
+
+				tasksToProcess := store.FilterByStatus(task.StatusNew)
+				if len(tasksToProcess) == 0 {
+					fmt.Println("Нет новых задач для обработки")
+				} else {
+					go func() {
+						for _, t := range tasksToProcess {
+							jobs <- t
+						}
+					}()
+					fmt.Printf("Отправлено %d задач на обработку.\n", len(tasksToProcess))
+				}
+			case "7":
+				fmt.Println("Выход...")
+				return
+			default:
+				fmt.Println("Неизвестная команда")
 			}
-			idStr := scanner.Text()
-			id, err := strconv.Atoi(idStr)
-			if err != nil {
-				fmt.Println("Ошибка: ID должен быть числом")
-				break
-			}
-			err = store.Delete(id)
-			if err != nil {
-				fmt.Println("Ошибка:", err)
-			} else {
-				fmt.Println("Задача успешно удалена!")
-			}
-		case "7":
-			fmt.Print("Введите ID задачи: ")
-			if !scanner.Scan() {
-				break menu
-			}
-			idStr := scanner.Text()
-
-			id, err := strconv.Atoi(idStr)
-			if err != nil {
-				fmt.Println("Ошибка: ID должен быть числом")
-				break
-			}
-
-			t, err := store.GetByID(id)
-			if err != nil {
-				fmt.Println("Ошибка:", err)
-			} else {
-				fmt.Println(t)
-			}
-
-		default:
-			fmt.Println("Неизвестная команда")
+			fmt.Print("Выберите пункт: ")
 		}
 	}
 }
 
-func AddTask(scanner *bufio.Scanner, store *storage.MemoryStorage) {
+func printMenu() {
+	fmt.Println("1 - Показать все задачи")
+	fmt.Println("2 - Фильтр по статусу")
+	fmt.Println("3 - Добавить задачу")
+	fmt.Println("4 - Изменить статус")
+	fmt.Println("5 - Удалить задачу")
+	fmt.Println("6 - Обработать все новые задачи (воркеры)")
+	fmt.Println("7 - Выйти")
+	fmt.Print("Выберите пункт: ")
+}
+
+func AddTask(scanner *bufio.Scanner, store *storage.MemoryStorage, eventCh chan events.Event) {
 	for {
 		fmt.Print("Введите название: ")
 		if !scanner.Scan() {
@@ -126,6 +166,7 @@ func AddTask(scanner *bufio.Scanner, store *storage.MemoryStorage) {
 			continue
 		}
 		fmt.Println("Задача успешно добавлена!")
+		eventCh <- events.Event{Type: "created", TaskID: newTask.ID()}
 		break
 	}
 }
